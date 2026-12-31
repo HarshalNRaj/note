@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 interface PolaroidCardProps {
   name: string;
@@ -15,9 +15,16 @@ function toDisplayPhotoUrl(raw?: string): string {
   if (!raw) return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (trimmed.startsWith('/')) return trimmed;
+  if (
+    (trimmed.startsWith('/') && !trimmed.startsWith('//')) ||
+    trimmed.startsWith('./')
+  ) {
+    if (trimmed.includes('..') || trimmed.includes('\\')) return '';
+    return trimmed;
+  }
   try {
     const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
     if (/(^|\.)drive\.google\.com$/i.test(u.hostname)) {
       const m = u.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
       const id = m?.[1] || u.searchParams.get('id');
@@ -43,6 +50,11 @@ export function PolaroidCard({
 }: PolaroidCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const resolvedUrl = toDisplayPhotoUrl(photoUrl);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedUrl]);
+
   const showImage = Boolean(resolvedUrl) && !imgFailed;
 
   const initials = name
