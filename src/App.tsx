@@ -8,6 +8,60 @@ import { StarfieldCanvas } from './components/StarfieldCanvas';
 import { UnlockCeremony } from './components/UnlockCeremony';
 import type { CapsuleStatus, FriendFull, FriendPublic } from './types';
 
+const UNLOCK_TIME_ISO = '2027-01-01T00:00:00+05:30';
+const UNLOCK_TIME_MS = Date.parse(UNLOCK_TIME_ISO);
+const IS_STATIC_PAGES = import.meta.env.VITE_STATIC_PAGES === 'true';
+
+const STATIC_FEATURED_FRIEND: FriendPublic = {
+  id: 1,
+  name: 'Vishrutha',
+  slug: 'vishrutha',
+  caption: 'Unexpected friendships often become the best ones.',
+  starColor: '#F6E2B3',
+  posX: 50,
+  posY: 42,
+  photoUrl: './assets/aistudio/IMG-20261231-WA0017_7bbc8426.jpg',
+  isFeatured: true,
+  sortOrder: 1,
+  isLetterLocked: true,
+};
+
+async function fetchAuthoritativeNowMs(): Promise<number> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch('https://timeapi.io/api/time/current/zone?timeZone=Asia%2FKolkata', {
+      signal: controller.signal,
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { dateTime?: string };
+      if (json.dateTime) {
+        const parsed = Date.parse(`${json.dateTime}+05:30`);
+        if (Number.isFinite(parsed)) return parsed;
+      }
+    }
+  } catch {
+    // Fall back to device clock if offline or blocked
+  } finally {
+    window.clearTimeout(timer);
+  }
+  return Date.now();
+}
+
+function decodeStaticLetterPayload(b64: string): FriendFull {
+  const raw = atob(b64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    bytes[i] = raw.charCodeAt(i);
+  }
+  const keyBytes = new TextEncoder().encode(UNLOCK_TIME_ISO);
+  const decoded = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) {
+    decoded[i] = bytes[i] ^ keyBytes[i % keyBytes.length];
+  }
+  return JSON.parse(new TextDecoder().decode(decoded)) as FriendFull;
+}
+
 export default function App() {
   const [status, setStatus] = useState<CapsuleStatus | null>(null);
   const [remainingMs, setRemainingMs] = useState<number>(0);
@@ -23,6 +77,37 @@ export default function App() {
   const previousClockUnlockedRef = useRef<boolean | null>(null);
 
   const fetchStatus = useCallback(async () => {
+    if (IS_STATIC_PAGES) {
+      const nowMs = await fetchAuthoritativeNowMs();
+      const clockUnlocked = nowMs >= UNLOCK_TIME_MS;
+      const rem = Math.max(0, UNLOCK_TIME_MS - nowMs);
+      serverOffsetRef.current = nowMs - Date.now();
+      setRemainingMs(rem);
+
+      const staticStatus: CapsuleStatus = {
+        isUnlocked: clockUnlocked,
+        clockUnlocked,
+        isDesignMode: false,
+        isPreviewMode: false,
+        isOwnerAuthenticated: false,
+        hasAdminConfigured: false,
+        serverTimeIso: new Date(nowMs).toISOString(),
+        unlockTimeIso: UNLOCK_TIME_ISO,
+        unlockTimeIstDisplay: '1 January 2027 at 12:00 am',
+        remainingMs: rem,
+        timezone: 'Asia/Kolkata',
+      };
+
+      if (previousClockUnlockedRef.current === false && clockUnlocked) {
+        setShowCeremony(true);
+        setIsEnvelopeOpen(true);
+      }
+      previousClockUnlockedRef.current = clockUnlocked;
+      setStatus(staticStatus);
+      setLoadError(null);
+      return staticStatus;
+    }
+
     try {
       const res = await fetch('/api/capsule/status');
       if (!res.ok) throw new Error('Unable to reach server.');
@@ -46,6 +131,10 @@ export default function App() {
   }, []);
 
   const fetchFeaturedFriend = useCallback(async () => {
+    if (IS_STATIC_PAGES) {
+      setFeaturedFriend(STATIC_FEATURED_FRIEND);
+      return STATIC_FEATURED_FRIEND;
+    }
     try {
       const res = await fetch('/api/friends');
       if (!res.ok) return null;
@@ -62,6 +151,28 @@ export default function App() {
   const fetchLetter = useCallback(async (friendId: number) => {
     setLetterLoading(true);
     setLetterError(null);
+
+    if (IS_STATIC_PAGES) {
+      const nowMs = Date.now() + serverOffsetRef.current;
+      if (nowMs < UNLOCK_TIME_MS) {
+        setLetterError('Unlocks at midnight on January 1, 2027.');
+        setLetterLoading(false);
+        return false;
+      }
+      try {
+        const res = await fetch('./capsule-letter.json');
+        if (!res.ok) throw new Error('Missing letter payload');
+        const json = (await res.json()) as { d: string };
+        setLetterData(decodeStaticLetterPayload(json.d));
+        setLetterLoading(false);
+        return true;
+      } catch {
+        setLetterError('Could not open the letter right now.');
+        setLetterLoading(false);
+        return false;
+      }
+    }
+
     try {
       const res = await fetch(`/api/friends/${friendId}/letter`);
       const data = await res.json();
